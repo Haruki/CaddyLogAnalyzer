@@ -44,15 +44,19 @@ HOSTS = ["navidrome.pimpelkram.com", "pimpelkram.com", "dav.pimpelkram.com"]
 URIS = ["/app", "/browser", "/ping", "/api/status", "/remote.php"]
 
 
-def _caddy_line(ts: float, ip: str, host: str, uri: str, status: int, size: int, ua: str) -> str:
+def _caddy_line(ts: float, ip: str, host: str, uri: str, status: int, size: int, ua: str,
+                auth: bool = False) -> str:
     """One realistic Caddy access-log JSON line (shape matches ingest.to_row)."""
+    headers = {"User-Agent": [ua]}                    # Caddy encodes headers as arrays
+    if auth:                                         # value redacted by default; key presence is what ingest reads
+        headers["Authorization"] = ["REDACTED"]
     return json.dumps({
         "level": "info", "ts": ts, "logger": "http.log.access", "msg": "handled request",
         "request": {
             "remote_ip": ip, "client_ip": ip, "proto": "HTTP/1.1",
             "method": "POST" if uri == "/remote.php" else "GET",
             "host": host, "uri": uri,
-            "headers": {"User-Agent": [ua]},          # Caddy encodes headers as arrays
+            "headers": headers,
             "tls": {"resumed": False, "version": 772, "cipher_suite": 4865, "server_name": host},
         },
         "bytes_read": 0, "user_id": "", "duration": round(0.001 + (ts % 1), 6),
@@ -104,8 +108,8 @@ def generate(out_dir: Path, days: int = DEFAULT_DAYS, now: datetime | None = Non
     # --- alert scenario in the last closed hour (reuses fake_traffic.py) ------
     ws = now.replace(minute=0, second=0, microsecond=0) - timedelta(hours=1)   # last closed hour
     SCENARIO.clear(); build_scenario()     # build_scenario() extends the module-level list; reset first
-    for ip, host, uri, status, size, ua, off in SCENARIO:
-        add(ws.timestamp() + off, _caddy_line(ws.timestamp() + off, ip, host, uri, status, size, ua))
+    for ip, host, uri, status, size, ua, off, auth in SCENARIO:
+        add(ws.timestamp() + off, _caddy_line(ws.timestamp() + off, ip, host, uri, status, size, ua, auth=auth))
 
     # --- ongoing incident in the current partial hour ---------------------------
     # The rolling /anomalies card only sees [now-1h, now]; a light hot_ip pattern spread

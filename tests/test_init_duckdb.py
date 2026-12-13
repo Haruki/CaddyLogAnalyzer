@@ -19,4 +19,4 @@ def test_initialize_creates_schema_and_is_idempotent(tmp_path):
         cols = {r[0] for r in con.execute("DESCRIBE access_events").fetchall()}
         assert {"event_ts", "remote_ip", "client_ip", "host", "method", "uri_path",
                 "uri_query", "status", "duration_ms", "bytes_read", "response_size",
-                "user_id", "http_proto", "tls_server_name", "user_agent"} <= cols
+                "user_id", "http_proto", "tls_server_name", "user_agent", "auth_present"} <= cols

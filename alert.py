@@ -122,10 +122,20 @@ def rule_volume(con, ws, we):
 
 
 def rule_auth_breach(con, ws, we):
-    """Auth failures followed by repeated success from the same IP on the same host.
+    """Rejected logins followed by repeated success from the same IP on the same host.
+
+    Only 401s where credentials were actually presented (auth_present) count as failures.
+    A 401 WITHOUT an Authorization header is a challenge, not a failure: CalDAV clients
+    (Thunderbird, Apple Calendar, ...) must first issue unauthenticated PROPFIND/REPORT
+    requests to discover the auth scheme (RFC 4918 section 12.1) - typically one per
+    calendar at session start - and only then retry with credentials. Counting those
+    challenges is what made legitimate client traffic auto-ban as "auth_breach". Caddy
+    redacts Authorization values to "REDACTED" by default, so key presence in the log
+    (and thus auth_present) reliably signals presented credentials; legacy rows are NULL
+    and do not count.
 
     401 only: Caddy's 'Access denied' fallback returns 403 to ALL external
-    traffic on LAN-only services by design, so 403 is noise here — a 401 is a
+    traffic on LAN-only services by design, so 403 is noise here - a 401 is a
     real auth challenge issued by the application itself.
 
     Repeated success (>= AUTH_SUCCESS_MIN) is required: CalDAV-style services
@@ -139,9 +149,9 @@ def rule_auth_breach(con, ws, we):
         WITH fails AS (
             SELECT remote_ip, host, count(*) f
             FROM access_events
-            WHERE event_ts >= ? AND event_ts < ? AND status = 401 AND {EXT}
-            GROUP BY 1, 2 HAVING count(*) >= ?
-        ), succ AS (
+            WHERE event_ts >= ? AND event_ts < ? AND status = 401 AND auth_present AND {EXT}
+GROUP BY 1, 2 HAVING count(*) >= ?
+), succ AS (
             SELECT remote_ip, host, count(*) s
             FROM access_events
             WHERE event_ts >= ? AND event_ts < ? AND status BETWEEN 200 AND 299 AND {EXT}

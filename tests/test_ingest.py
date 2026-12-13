@@ -32,7 +32,8 @@ def test_to_row_full_mapping():
             "remote_ip": "203.0.113.7", "remote_port": "59892", "client_ip": "203.0.113.7",
             "proto": "HTTP/2.0", "method": "GET", "host": "navidrome.pimpelkram.com",
             "uri": "/music?x=1&y=2",
-            "headers": {"User-Agent": ["Mozilla/5.0 (Windows NT 10.0; Win64; x64)"]},
+            "headers": {"User-Agent": ["Mozilla/5.0 (Windows NT 10.0; Win64; x64)"],
+                        "Authorization": ["REDACTED"]},
             "tls": {"server_name": "navidrome.pimpelkram.com"},
         },
         "status": 200, "duration": 0.5, "bytes_read": 100, "size": 512,
@@ -45,6 +46,7 @@ def test_to_row_full_mapping():
         100, 512, None,              # user_id absent -> NULL
         "HTTP/2.0", "navidrome.pimpelkram.com",
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",   # multi-value header list unwrapped
+        True,                        # Authorization key present (value redacted) -> credentials presented
     )
 
 
@@ -54,6 +56,7 @@ def test_to_row_minimal_fields():
         1700000000, None, None, None, None, "/", None,
         503, 0.0,                    # missing duration -> 0 ms, not NULL
         None, None, None, None, None, None,
+        False,                       # no headers at all -> credentials NOT presented (False, not NULL)
     )
 
 
@@ -131,7 +134,7 @@ def test_bulk_load_roundtrip_fidelity(db_path, tmp_path):
         {"ts": 1700000000.25,
          "request": {"remote_ip": "203.0.113.1", "client_ip": "203.0.113.1",
                      "host": "h.example", "method": "POST", "uri": "/a?b=c",
-                     "proto": "HTTP/3.0", "headers": {"User-Agent": [ua]},
+                     "proto": "HTTP/3.0", "headers": {"User-Agent": [ua], "Authorization": ["REDACTED"]},
                      "tls": {"server_name": "h.example"}},
          "status": 201, "duration": 0.5, "bytes_read": 77, "size": 888, "user_id": "walter"},
         {"ts": 1700000001, "request": {"remote_ip": "198.51.100.2", "uri": "/b"}, "status": 404},
@@ -148,12 +151,13 @@ def test_bulk_load_roundtrip_fidelity(db_path, tmp_path):
             " event_ts = to_timestamp(1700000001),"            # row 2's instant
             " remote_ip, client_ip, host, method, uri_path,"
             " uri_query, status, duration_ms, bytes_read, response_size,"
-            " user_id, http_proto, tls_server_name, user_agent FROM access_events ORDER BY event_ts"
+            " user_id, http_proto, tls_server_name, user_agent, auth_present FROM access_events ORDER BY event_ts"
         ).fetchall()
 
     assert got[0][0] is True and got[0][1] is False
     assert got[0][2:] == ("203.0.113.1", "203.0.113.1", "h.example", "POST", "/a", "b=c",
-                          201, 500.0, 77, 888, "walter", "HTTP/3.0", "h.example", ua)
+                          201, 500.0, 77, 888, "walter", "HTTP/3.0", "h.example", ua, True)
     assert got[1][0] is False and got[1][1] is True
+    # row 2 has no headers at all: credentials NOT presented -> False (not NULL; NULL is legacy-only)
     assert got[1][2:] == ("198.51.100.2", None, None, None, "/b", None,
-                          404, 0.0, None, None, None, None, None, None)
+                          404, 0.0, None, None, None, None, None, None, False)

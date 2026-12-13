@@ -12,15 +12,16 @@ WS = datetime(2026, 11, 6, 13, 0)     # a closed hour: [13:00, 14:00)
 WE = WS + timedelta(hours=1)
 
 
-def _insert(con, ts_epoch: float, ip: str, host: str, status: int, path="/x", response_size=None):
+def _insert(con, ts_epoch: float, ip: str, host: str, status: int, path="/x", response_size=None,
+            auth_present=None):
     if response_size is None:
         con.execute(
-            "INSERT INTO access_events (event_ts, remote_ip, host, method, uri_path, status)"
-            " VALUES (to_timestamp(?), ?, ?, 'GET', ?, ?)", [ts_epoch, ip, host, path, status])
+            "INSERT INTO access_events (event_ts, remote_ip, host, method, uri_path, status, auth_present)"
+            " VALUES (to_timestamp(?), ?, ?, 'GET', ?, ?, ?)", [ts_epoch, ip, host, path, status, auth_present])
     else:
         con.execute(
-            "INSERT INTO access_events (event_ts, remote_ip, host, method, uri_path, status, response_size)"
-            " VALUES (to_timestamp(?), ?, ?, 'GET', ?, ?, ?)", [ts_epoch, ip, host, path, status, response_size])
+            "INSERT INTO access_events (event_ts, remote_ip, host, method, uri_path, status, response_size, auth_present)"
+            " VALUES (to_timestamp(?), ?, ?, 'GET', ?, ?, ?, ?)", [ts_epoch, ip, host, path, status, response_size, auth_present])
 
 
 def test_window_bounds():
@@ -30,26 +31,42 @@ def test_window_bounds():
 
 
 def test_rule_auth_breach_semantics(db_path):
-    """Fires only on >= AUTH_FAILURE_MIN 401s AND repeated success from the same IP+host."""
+    """Fires only on >= AUTH_FAILURE_MIN rejected logins (401 WITH credentials) AND repeated success.
+
+    Unauthenticated 401 challenges - what every CalDAV client sends at session start to
+    discover the auth scheme (RFC 4918 section 12.1, one per calendar) - must not count
+    as failures, even when followed by many successes."""
     t = WS.timestamp()
     with duckdb.connect(str(db_path)) as con:
-        for i in range(AUTH_FAILURE_MIN):            # breach pattern: failures then real usage
-            _insert(con, t + i, "203.0.113.10", "svc.example", 401)
+        for i in range(AUTH_FAILURE_MIN):            # breach pattern: rejected logins then real usage
+            _insert(con, t + i, "203.0.113.10", "svc.example", 401, auth_present=True)
         for i in range(3):
-            _insert(con, t + 100 + i, "203.0.113.10", "svc.example", 200)
+            _insert(con, t + 100 + i, "203.0.113.10", "svc.example", 200, auth_present=True)
 
-        for i in range(AUTH_FAILURE_MIN + 2):       # failures only: no success -> quiet
-            _insert(con, t + i, "203.0.113.11", "svc.example", 401)
+        # CalDAV challenge handshake: unauthenticated PROPFINDs then success -> quiet (the false positive)
+        for i in range(AUTH_FAILURE_MIN):
+            _insert(con, t + i, "203.0.113.13", "svc.example", 401, auth_present=False)
+        for i in range(5):
+            _insert(con, t + 100 + i, "203.0.113.13", "svc.example", 200, auth_present=True)
+
+        # legacy rows (auth_present NULL): not counted as failures -> quiet even with success
+        for i in range(AUTH_FAILURE_MIN + 2):
+            _insert(con, t + i, "203.0.113.14", "svc.example", 401)
+        for i in range(5):
+            _insert(con, t + 100 + i, "203.0.113.14", "svc.example", 200, auth_present=True)
+
+        for i in range(AUTH_FAILURE_MIN + 2):       # rejected logins only: no success -> quiet
+            _insert(con, t + i, "203.0.113.11", "svc.example", 401, auth_present=True)
 
         for i in range(AUTH_FAILURE_MIN - 1):       # below failure threshold: quiet even with success
-            _insert(con, t + i, "203.0.113.12", "svc.example", 401)
+            _insert(con, t + i, "203.0.113.12", "svc.example", 401, auth_present=True)
         for i in range(5):
-            _insert(con, t + 50 + i, "203.0.113.12", "svc.example", 200)
+            _insert(con, t + 50 + i, "203.0.113.12", "svc.example", 200, auth_present=True)
 
         for i in range(AUTH_FAILURE_MIN):           # LAN traffic: excluded entirely (EXT predicate)
-            _insert(con, t + i, "192.168.0.50", "svc.example", 401)
+            _insert(con, t + i, "192.168.0.50", "svc.example", 401, auth_present=True)
         for i in range(3):
-            _insert(con, t + 100 + i, "192.168.0.50", "svc.example", 200)
+            _insert(con, t + 100 + i, "192.168.0.50", "svc.example", 200, auth_present=True)
 
         findings = rule_auth_breach(con, WS, WE)
 

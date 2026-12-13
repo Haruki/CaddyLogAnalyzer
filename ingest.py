@@ -42,6 +42,7 @@ ROW_SCHEMA = pa.schema([
     ("http_proto", pa.string()),
     ("tls_server_name", pa.string()),
     ("user_agent", pa.string()),
+    ("auth_present", pa.bool_()),
 ])
 
 # Rows are loaded as a registered Arrow relation and inserted via one SQL-side scan.
@@ -50,9 +51,9 @@ ROW_SCHEMA = pa.schema([
 INSERT_SQL = (
     "INSERT INTO access_events"
     " (event_ts, remote_ip, client_ip, host, method, uri_path, uri_query,"
-    " status, duration_ms, bytes_read, response_size, user_id, http_proto, tls_server_name, user_agent)"
+    " status, duration_ms, bytes_read, response_size, user_id, http_proto, tls_server_name, user_agent, auth_present)"
     " SELECT to_timestamp(event_ts), remote_ip, client_ip, host, method, uri_path, uri_query,"
-    " status::INTEGER, duration_ms, bytes_read, response_size, user_id, http_proto, tls_server_name, user_agent"
+    " status::INTEGER, duration_ms, bytes_read, response_size, user_id, http_proto, tls_server_name, user_agent, auth_present"
     " FROM ingest_rows"
 )
 
@@ -64,6 +65,9 @@ def to_row(obj: dict):
     ua = (req.get("headers") or {}).get("User-Agent")
     if isinstance(ua, list):          # Caddy encodes multi-value headers as arrays; UA is single-valued in practice
         ua = ua[0] if ua else None
+    # Caddy redacts sensitive header values to "REDACTED" by default (log_credentials off), so the
+    # key's PRESENCE - not its value - is the signal: True means credentials were presented.
+    auth_present = bool((req.get("headers") or {}).get("Authorization"))
     return (
         obj["ts"],                                  # epoch seconds; converted in SQL
         req.get("remote_ip"),
@@ -80,6 +84,7 @@ def to_row(obj: dict):
         req.get("proto"),
         (req.get("tls") or {}).get("server_name"),  # absent for plain-HTTP entries
         ua,                                        # raw User-Agent string; NULL when absent
+        auth_present,                              # False = no Authorization header at all
     )
 
 

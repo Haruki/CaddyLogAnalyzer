@@ -11,7 +11,7 @@ TEST-NET-1/2/3, APNIC doctest 198.18.x) that never appear in real traffic:
     ---------------  ---------------------------------------------------  ------------------
     203.0.113.50     60 reqs this hour, 1 prior event last hour           hot_ip (info)
     198.51.100.77    120 reqs, no events before the window               first_sight_spike (warn)
-    192.0.2.88       4x 401 then 5x 2xx on dav.pimpelkram.com           auth_breach (critical)
+    192.0.2.88       4x rejected 401s (with credentials) + 5x 2xx      auth_breach (critical)
     198.18.0.99      brand-new IP, 6x 2xx varying sizes, sensitive paths exfiltration (critical)
     203.0.113.9      7x 5xx on broken.pimpelkram.com                    server_errors (warn)
     100.64.20.30     CGNAT, mostly Android User-Agent (no finding)       cgnat + mobile chips
@@ -40,12 +40,13 @@ from init_duckdb import connect_with_retry, initialize_database
 DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126 Safari/537.36"
 ANDROID_UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Mobile Chrome/126"
 
-# (remote_ip, host, uri_path, status, response_size, user_agent, offset_seconds into the hour)
-SCENARIO: list[tuple[str, str, str, int, int, str, float]] = []
+# (remote_ip, host, uri_path, status, response_size, user_agent, offset_seconds into the hour, auth_present)
+SCENARIO: list[tuple[str, str, str, int, int, str, float, bool]] = []
 
 
-def _add(ip: str, host: str, uri: str, status: int, size: int, ua: str, offsets: list[float]) -> None:
-    SCENARIO.extend((ip, host, uri, status, size, ua, off) for off in offsets)
+def _add(ip: str, host: str, uri: str, status: int, size: int, ua: str, offsets: list[float],
+         auth: bool = False) -> None:
+    SCENARIO.extend((ip, host, uri, status, size, ua, off, auth) for off in offsets)
 
 
 def build_scenario() -> None:
@@ -54,9 +55,9 @@ def build_scenario() -> None:
     _add("203.0.113.50", "pimpelkram.com", "/ping", 200, 4, DESKTOP_UA, [-1800] + [60 * i for i in range(60)])
     # first_sight_spike: 120 requests, never seen before the window
     _add("198.51.100.77", "pimpelkram.com", "/ping", 200, 4, "python-requests/2.31.0", [30 * i for i in range(120)])
-    # auth_breach: 4 failures then 5 successes on the same host (9 total < hot threshold)
-    _add("192.0.2.88", "dav.pimpelkram.com", "/remote.php", 401, 312, DESKTOP_UA, [600 + 30 * i for i in range(4)])
-    _add("192.0.2.88", "dav.pimpelkram.com", "/remote.php", 200, 512, DESKTOP_UA, [780 + 30 * i for i in range(5)])
+    # auth_breach: 4 rejected logins (credentials presented) then 5 successes on the same host
+    _add("192.0.2.88", "dav.pimpelkram.com", "/remote.php", 401, 312, DESKTOP_UA, [600 + 30 * i for i in range(4)], auth=True)
+    _add("192.0.2.88", "dav.pimpelkram.com", "/remote.php", 200, 512, DESKTOP_UA, [780 + 30 * i for i in range(5)], auth=True)
     # exfiltration: brand-new IP, sensitive paths with VARYING response sizes (the discriminator)
     _add("198.18.0.99", "pimpelkram.com", "/.env", 200, 1234, "curl/8.5.0", [900])
     _add("198.18.0.99", "pimpelkram.com", "/wp-config.php", 200, 5678, "curl/8.5.0", [930])
@@ -95,15 +96,15 @@ def main() -> None:
     we = ws + timedelta(hours=1)
 
     build_scenario()
-    rows = [(ws.timestamp() + off, ip, host, uri, status, size, ua)
-            for ip, host, uri, status, size, ua, off in SCENARIO]
+    rows = [(ws.timestamp() + off, ip, host, uri, status, size, ua, auth)
+            for ip, host, uri, status, size, ua, off, auth in SCENARIO]
 
     con = connect_with_retry(db_path)
     try:
         con.executemany(
             "INSERT INTO access_events (event_ts, remote_ip, host, method, uri_path,"
-            " status, response_size, user_agent)"
-            " VALUES (to_timestamp(?), ?, ?, 'GET', ?, ?, ?, ?)",
+            " status, response_size, user_agent, auth_present)"
+            " VALUES (to_timestamp(?), ?, ?, 'GET', ?, ?, ?, ?, ?)",
             rows,
         )
         con.commit()

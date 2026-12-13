@@ -14,10 +14,13 @@ CREATE TABLE IF NOT EXISTS access_events (
     user_id VARCHAR,
     http_proto VARCHAR,
     tls_server_name VARCHAR,
-    user_agent VARCHAR              -- raw User-Agent header; NULL for entries without one
+    user_agent VARCHAR,            -- raw User-Agent header; NULL for entries without one
+    auth_present BOOLEAN          -- request carried an Authorization header (Caddy redacts its value to "REDACTED" by default); NULL on rows ingested before this column existed
 );
 -- Migration for databases created before the user_agent column existed.
 ALTER TABLE access_events ADD COLUMN IF NOT EXISTS user_agent VARCHAR;
+-- Migration for databases created before the auth_present column existed.
+ALTER TABLE access_events ADD COLUMN IF NOT EXISTS auth_present BOOLEAN;
 
 -- Persisted anomaly findings, written by alert.py over closed 1-hour windows.
 -- Unlike the rolling /anomalies endpoint (which only sees the last hour), rows
